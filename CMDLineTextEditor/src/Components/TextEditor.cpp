@@ -1,12 +1,17 @@
-#include "Editor.h"
+#include "TextEditor.h"
 
 #include <cassert>
 #include <filesystem>
 #include <fstream>
 
+#include "Editor.h"
 #include "Outputer.h"
 
-std::pair<int, int> ParseRange(const std::string& range) {
+//////////////////////
+// helper functions //
+//////////////////////
+
+static std::pair<int, int> ParseRange(const std::string& range) {
     const auto seperator = range.find(':');
     if (seperator == std::string::npos) {
         throw std::invalid_argument("Invalid range");
@@ -14,7 +19,7 @@ std::pair<int, int> ParseRange(const std::string& range) {
     return {std::stoi(range.substr(0, seperator)), std::stoi(range.substr(seperator+1))};
 }
 
-std::vector<std::string> ParseLineBreaks(const std::string& line, const std::string& seperator) {
+static std::vector<std::string> ParseLineBreaks(const std::string& line, const std::string& seperator = "\\n") {
     size_t start = 0, end = 0;
     std::vector<std::string> result;
     while (true) {
@@ -28,29 +33,13 @@ std::vector<std::string> ParseLineBreaks(const std::string& line, const std::str
     }
 }
 
-// const std::unordered_map<Command::Type, Editor::CommandStrategy> Editor::s_HandlerMethods = {
-//     {Command::Type::Append,  &Editor::HandleAppend},
-//     {Command::Type::Insert,  &Editor::HandleInsert},
-//     {Command::Type::Delete,  &Editor::HandleDelete},
-//     {Command::Type::Replace, &Editor::HandleReplace},
-//     {Command::Type::Show,    &Editor::HandleShow},
-//     {Command::Type::Undo,    &Editor::HandleUndo},
-//     {Command::Type::Redo,    &Editor::HandleRedo},
-// };
+/////////////
+// methods //
+/////////////
 
-Editor::Editor() = default;
-
-Editor::Editor(const std::string& filePathText, LogMode logMode)
-    : m_FilePath(filePathText), m_LastTime(std::chrono::system_clock::now())
+TextEditor::TextEditor(const std::string& filePathText, LogMode logMode)
+    : Editor(filePathText, logMode)
 {
-    std::filesystem::path fp(m_FilePath);
-    if (!std::filesystem::exists(fp.parent_path())) {
-        std::filesystem::create_directories(fp.parent_path());
-    }
-    if (!std::filesystem::is_directory(fp.parent_path())) {
-        throw std::runtime_error("The parent directory of `" + filePathText + "` is an existing file");
-    }
-    m_Data.modified = false;
     std::ifstream in(filePathText);
     if (!in.is_open()) {
         std::ofstream out(filePathText);
@@ -64,46 +53,35 @@ Editor::Editor(const std::string& filePathText, LogMode logMode)
         m_Data.modified = true;
     }
     for (std::string line; std::getline(in, line); ) {
-        m_Data.lines.push_back(line);
+        m_Lines.push_back(line);
     }
-    if (!m_Data.lines.empty()) {
-        if (m_Data.lines[0] == "# log") {
+    if (!m_Lines.empty()) {
+        if (m_Lines[0] == "# log") {
             m_Data.logMode = LogMode::WithLog;
         }
     }
     if (logMode != LogMode::None) {
         m_Data.logMode = logMode;
     }
-    auto loggingPath = fp.parent_path().string() + "/." + fp.filename().string() + ".log";
-    m_Logger = CreateRef<Logger>(loggingPath);
-    RegisterCommandHandlingStrategies();
-}
-
-void Editor::Handle(const Command& command)
-{
-    bool success = false;
-    if (m_Dispatcher.Dispatch(this, command)) {
-        success = true;
-    } else {
-        Outputer::ErrorLn(command) << "Command not handled in workspace.";
+    if (logMode == LogMode::WithLog) {
+        if (m_Lines.empty()) m_Lines.emplace_back("# log");
+        else m_Lines[0] = m_Lines[0];
     }
-    if (success && m_Data.logMode == LogMode::WithLog) {
-        m_Logger->Log(command);
-    }
+    TextEditor::RegisterCommandHandlingStrategies();
 }
 
-void Editor::RegisterCommandHandlingStrategies() {
-    m_Dispatcher.Register(Command::Type::Append, &Editor::HandleAppend);
-    m_Dispatcher.Register(Command::Type::Insert, &Editor::HandleInsert);
-    m_Dispatcher.Register(Command::Type::Delete, &Editor::HandleDelete);
-    m_Dispatcher.Register(Command::Type::Replace, &Editor::HandleReplace);
-    m_Dispatcher.Register(Command::Type::Show, &Editor::HandleShow);
-    m_Dispatcher.Register(Command::Type::Undo, &Editor::HandleUndo);
-    m_Dispatcher.Register(Command::Type::Redo, &Editor::HandleRedo);
+void TextEditor::RegisterCommandHandlingStrategies() {
+    m_Dispatcher.Register(Command::Type::Append,  BIND(TextEditor::HandleAppend));
+    m_Dispatcher.Register(Command::Type::Insert,  BIND(TextEditor::HandleInsert));
+    m_Dispatcher.Register(Command::Type::Delete,  BIND(TextEditor::HandleDelete));
+    m_Dispatcher.Register(Command::Type::Replace, BIND(TextEditor::HandleReplace));
+    m_Dispatcher.Register(Command::Type::Show,    BIND(TextEditor::HandleShow));
+    m_Dispatcher.Register(Command::Type::Undo,    BIND(TextEditor::HandleUndo));
+    m_Dispatcher.Register(Command::Type::Redo,    BIND(TextEditor::HandleRedo));
 }
 
-bool Editor::HandleShow(const Command& command) {
-    int from = 0, to = static_cast<int>(m_Data.lines.size()) - 1;
+bool TextEditor::HandleShow(const Command& command) {
+    int from = 0, to = static_cast<int>(m_Lines.size()) - 1;
     if (!command.GetArgs().empty()) {
         try {
             auto rangeStr = command.GetArgs()[0];
@@ -115,7 +93,7 @@ bool Editor::HandleShow(const Command& command) {
             return false;
         }
 
-        if (from < 0 || to < 0 || from >= m_Data.lines.size() || to >= m_Data.lines.size()) {
+        if (from < 0 || to < 0 || from >= m_Lines.size() || to >= m_Lines.size()) {
             Outputer::ErrorLn(command) << "Range out of bounds";
             return false;
         }
@@ -124,34 +102,34 @@ bool Editor::HandleShow(const Command& command) {
         }
     }
 
-    for (int i = std::max(0, from); i < m_Data.lines.size() && i <= to; i++) {
-        Outputer::Out() << m_Data.lines[i] << '\n';
+    for (int i = std::max(0, from); i < m_Lines.size() && i <= to; i++) {
+        Outputer::Out() << m_Lines[i] << '\n';
     }
     return true;
 }
 
-bool Editor::HandleAppend(const Command& command) {
-    MODIFICATION_SCOPE;
-    m_Data.lines.emplace_back(command.GetArgs()[0]);
+bool TextEditor::HandleAppend(const Command& command) {
+    TEXT_MODIFICATION_SCOPE;
+    m_Lines.emplace_back(command.GetArgs()[0]);
     m_Data.modified = true;
     return true;
 }
 
-bool Editor::HandleInsert(const Command& command) {
+bool TextEditor::HandleInsert(const Command& command) {
     int lineIndex;
     int col;
     if (!GetAndValidateLineColRange(command, lineIndex, col)) return false;
     const auto& text = command.GetArgs()[1];
-    MODIFICATION_SCOPE;
+    TEXT_MODIFICATION_SCOPE;
     Insert(lineIndex, col, text);
     return true;
 }
 
-bool Editor::HandleDelete(const Command& command) {
+bool TextEditor::HandleDelete(const Command& command) {
     int lineIndex;
     int col;
     if (!GetAndValidateLineColRange(command, lineIndex, col)) return false;
-    auto& lineText = m_Data.lines[lineIndex];
+    auto& lineText = m_Lines[lineIndex];
     int len = 0;
     try {
         len = std::stoi(command.GetArgs()[1]);
@@ -163,16 +141,16 @@ bool Editor::HandleDelete(const Command& command) {
         Outputer::ErrorLn(command) << "Deleted part beyond the end of the line";
         return false;
     }
-    MODIFICATION_SCOPE;
+    TEXT_MODIFICATION_SCOPE;
     lineText.erase(lineText.begin() + col, lineText.begin() + col + len);
     return true;
 }
 
-bool Editor::HandleReplace(const Command& command) {
+bool TextEditor::HandleReplace(const Command& command) {
     int lineIndex;
     int col;
     if (!GetAndValidateLineColRange(command, lineIndex, col)) return false;
-    auto& lineText = m_Data.lines[lineIndex];
+    auto& lineText = m_Lines[lineIndex];
     int len = 0;
     try {
         len = std::stoi(command.GetArgs()[1]);
@@ -184,39 +162,40 @@ bool Editor::HandleReplace(const Command& command) {
         Outputer::ErrorLn(command) << "Replaced part beyond the end of the line";
         return false;
     }
-    MODIFICATION_SCOPE;
+    TEXT_MODIFICATION_SCOPE;
     lineText.erase(lineText.begin() + col, lineText.begin() + col + len);
     Insert(lineIndex, col, command.GetArgs()[2]);
     return true;
 }
 
-bool Editor::HandleUndo(const Command& command) {
+bool TextEditor::HandleUndo (const Command& command) {
     if (m_UndoStack.empty()) {
         Outputer::ErrorLn(command) << "Nothing to undo";
         return false;
     }
     auto snapshot = CreateDataSnapshot();
     m_RedoStack.emplace(std::move(snapshot));
-    this->m_Data = *m_UndoStack.top();
+    this->m_Data = m_UndoStack.top()->data;
+    this->m_Lines = m_UndoStack.top()->lines;
     m_UndoStack.pop();
     UpdateTime();
     return true;
 }
-bool Editor::HandleRedo(const Command& command) {
+bool TextEditor::HandleRedo (const Command& command) {
     if (m_RedoStack.empty()) {
         Outputer::ErrorLn(command) << "Nothing to redo";
         return false;
     }
     auto snapshot = CreateDataSnapshot();
     m_UndoStack.emplace(std::move(snapshot));
-    this->m_Data = *m_RedoStack.top();
+    this->m_Data = m_RedoStack.top()->data;
+    this->m_Lines = m_RedoStack.top()->lines;
     m_RedoStack.pop();
     UpdateTime();
     return true;
 }
 
-
-bool Editor::GetAndValidateLineColRange(const Command& command, int& lineIndex, int& col) const {
+bool TextEditor::GetAndValidateLineColRange(const Command& command, int& lineIndex, int& col) const {
     std::pair<int, int> range;
     try {
         range = ParseRange(command.GetArgs()[0]);
@@ -226,11 +205,11 @@ bool Editor::GetAndValidateLineColRange(const Command& command, int& lineIndex, 
     }
     lineIndex = range.first - 1;
     col = range.second - 1;
-    if (lineIndex < 0 || lineIndex >= m_Data.lines.size()) {
+    if (lineIndex < 0 || lineIndex >= m_Lines.size()) {
         Outputer::ErrorLn(command) << "Line out of bounds";
         return false;
     }
-    auto& lineText = m_Data.lines[lineIndex];
+    auto& lineText = m_Lines[lineIndex];
     if (col < 0 || col > lineText.size()) {
         Outputer::ErrorLn(command) << "Column out of bounds";
         return false;
@@ -238,13 +217,13 @@ bool Editor::GetAndValidateLineColRange(const Command& command, int& lineIndex, 
     return true;
 }
 
-void Editor::Insert(int lineIndex, int col, const std::string& raw) {
+void TextEditor::Insert(int lineIndex, int col, const std::string& raw) {
     auto inserted = ParseLineBreaks(raw);
-    const auto lineText = m_Data.lines[lineIndex];
+    const auto lineText = m_Lines[lineIndex];
     const auto prefix = lineText.substr(0, col), suffix = lineText.substr(col);
     assert(!inserted.empty());
     if (inserted.size() == 1) {
-        m_Data.lines[lineIndex] = prefix + inserted[0] + suffix;
+        m_Lines[lineIndex] = prefix + inserted[0] + suffix;
     }
     else {
         std::vector<std::string> lineReplacement;
@@ -258,38 +237,20 @@ void Editor::Insert(int lineIndex, int col, const std::string& raw) {
                 lineReplacement.emplace_back(inserted[i]);
             }
         }
-        m_Data.lines.erase(m_Data.lines.begin() + lineIndex);
-        m_Data.lines.insert(m_Data.lines.begin() + lineIndex, lineReplacement.begin(), lineReplacement.end());
+        m_Lines.erase(m_Lines.begin() + lineIndex);
+        m_Lines.insert(m_Lines.begin() + lineIndex, lineReplacement.begin(), lineReplacement.end());
     }
 }
 
-Scope<EditorData> Editor::CreateDataSnapshot() {
-    return CreateScope<EditorData>(m_Data);
-}
-
-void Editor::Save() {
+void TextEditor::Save() {
     std::ofstream out(m_FilePath);
     if (!out.is_open()) {
         throw std::runtime_error("Could not open file: " + m_FilePath);
     }
-    for (const auto& line : m_Data.lines) {
+    for (const auto& line : m_Lines) {
         out << line << std::endl;
     }
     out.close();
     m_Data.modified = false;
     Outputer::InfoLn() << "File saved: " << m_FilePath;
-}
-void Editor::AskSaving(){
-    if (m_Data.modified) {
-        Outputer::InfoLn() << "File `" << m_FilePath << "` has been modified. Save before Closing?(y/n)";
-        std::string input;
-        std::getline(std::cin, input);
-        if (input.at(0) != 'n' && input.at(0) != 'N') {
-            Save();
-        }
-    }
-}
-
-void Editor::UpdateTime() {
-    m_LastTime = std::chrono::system_clock::now();
 }

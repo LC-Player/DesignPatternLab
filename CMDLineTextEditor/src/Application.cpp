@@ -5,31 +5,32 @@
 #include <string>
 #include <iostream>
 #include "Application.h"
-
-#include <cassert>
-
 #include "Core.h"
 #include "Components/Workspace.h"
 #include "Command.h"
 #include "Outputer.h"
-
-Application::Application()
-{
-	std::ifstream in("data/.editor_workspace");
-	std::stringstream buffer;
-	if (in) {
-		buffer << in.rdbuf();
-	}
-	m_Workspace = CreateScope<Workspace>(buffer.str());
-}
+#include "nlohmann/json.hpp"
 
 Application::~Application()
 {
 	Outputer::InfoLn() << "Shutting down...";
 }
 
-void Application::Run()
-{
+void Application::Init() {
+	Outputer::InfoLn() << "Initializing...";
+	std::ifstream in("data/.editor_workspace");
+	std::stringstream buffer;
+	if (in) {
+		buffer << in.rdbuf();
+	}
+	m_Workspace = CreateScope<Workspace>();
+	auto stat = CreateRef<Statistics>();
+	m_Workspace->Init(buffer.str(), stat);
+	stat->Initiate();
+}
+
+void Application::Run() const {
+	Outputer::InfoLn() << "Ready.";
 	while (m_Workspace->GetRunning()) {
 		std::string cmdText;
 		std::getline(std::cin, cmdText);
@@ -40,24 +41,6 @@ void Application::Run()
 		// validate the command with error info
 		if (!command.Validate())
 			continue;
-		// handle
-		switch (GetExecutorFromType(command.GetType()))
-		{
-		case CommandExecuting::Workspace:
-			assert(m_Workspace != nullptr);
-			m_Workspace->Handle(command);
-			break;
-		case CommandExecuting::Editor: {
-			const auto editor = m_Workspace->GetCurrentEditor();
-			if (!editor) {
-				Outputer::ErrorLn(command) << "no current editor";
-				break;
-			}
-			editor->Handle(command);
-			break;
-		}
-		default:
-			throw std::runtime_error("Unknown command");
-		}
+		m_Workspace->Dispatch(command);
 	}
 }

@@ -21,7 +21,14 @@ std::unordered_map<std::string, Command::Type> Command::s_VerbToType = {
 
 	{"log-on", Command::Type::LogOn},
 	{"log-off", Command::Type::LogOff},
-	{"log-show", Command::Type::LogShow}
+	{"log-show", Command::Type::LogShow},
+	{"insert-before", Type::InsertBefore},
+	{"append-child", Type::AppendChild},
+	{"edit-id", Type::EditId},
+	{"edit-text", Type::EditText},
+	{"delete-element", Type::DeleteElement},
+	{"xml-tree", Type::XMLTree},
+	{"spell-check", Type::SpellCheck},
 };
 
 void Command::ParseArguments(const std::string& cmdText, size_t verbEnd) {
@@ -110,9 +117,12 @@ bool Command::ValidateArgNums() const
 	case Type::Load: // 1
 	case Type::Edit: // 1
 	case Type::Append: // 1
+	case Type::DeleteElement:
 		return (m_Args.size() == 1);
 	case Type::Insert: // 2
 	case Type::Delete: // 2
+	case Type::EditId:
+	case Type::EditText:
 		return (m_Args.size() == 2);
 	case Type::Replace: // 3
 		return (m_Args.size() == 3);
@@ -123,9 +133,14 @@ bool Command::ValidateArgNums() const
 	case Type::LogOn: // 0 1
 	case Type::LogOff: // 0 1
 	case Type::LogShow: // 0 1
+	case Type::SpellCheck: // 0 1
+	case Type::XMLTree:
 		return (m_Args.size() <= 1);
-	case Type::Init: // 1 2
-		return (m_Args.size() == 1 || m_Args.size() == 2);
+	case Type::Init: // 2 3
+		return (m_Args.size() == 2 || m_Args.size() == 3);
+	case Type::InsertBefore: // 3 4
+	case Type::AppendChild: // 3 4
+		return (m_Args.size() == 3 || m_Args.size() == 4);
 	default:
 		return false;
 	}

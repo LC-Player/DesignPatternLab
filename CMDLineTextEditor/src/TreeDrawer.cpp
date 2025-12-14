@@ -3,23 +3,22 @@
 
 #include "Outputer.h"
 
-void DrawDirTree(const std::string& dirpath, const std::string& prefix) {
-    try {
-        std::vector<std::filesystem::directory_entry> entries;
-        for (const auto& entry : std::filesystem::directory_iterator(dirpath)) {
-            entries.push_back(entry);
-        }
-        for (int x = 0; x < entries.size(); ++x) {
-            auto& entry = entries[x];
-            Outputer::Out() << prefix;
-            auto dirStr = entry.path().string();
-            auto pref = x == entries.size()-1 ? "└── " : "├── " ;
-            Outputer::Out() << pref << dirStr.substr(dirStr.find_last_of("\\/") + 1) << std::endl;
+void DrawDirTree(const std::string& dirpath, const std::string& prefix ) {
+    TreePrinter<std::filesystem::directory_entry> printer(
+        CreateScope<FilesystemNodeAccessor>()
+    );
 
-            if (std::filesystem::is_directory(entry)) {
-                DrawDirTree(dirStr, x == entries.size()-1 ? prefix + "    " : prefix + "│   ");
-            }
+    try {
+        std::ostringstream out;
+        std::filesystem::directory_entry root(dirpath);
+        if (prefix.empty()) {
+            out << "Directory Tree:\n";
+            out << dirpath << "\n";
+            printer.Serialize(root, out);
+        } else {
+            printer.Serialize(root, out, prefix);
         }
+        Outputer::Out() << out.str();
     } catch (const std::filesystem::filesystem_error& e) {
         std::cerr << "Error: " << e.what() << std::endl;
     }

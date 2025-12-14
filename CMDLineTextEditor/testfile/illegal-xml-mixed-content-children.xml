@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<bookstore id="root">
+    <book id="book1" category="COOKING">
+        <title id="title1" lang="en">Everyday Italian</title>
+    </book>
+    Zhong Wen Shu
+</bookstore>

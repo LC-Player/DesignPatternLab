@@ -4,13 +4,18 @@
 #include <fstream>
 
 #include "Outputer.h"
+#include "SpellChecker.h"
 #include "TreeDrawer.h"
+#include "XMLEditor.h"
 
 #include "nlohmann/json.hpp"
 
-Workspace::Workspace(const std::string& workspaceData)
-    : CommandExecutor()
-{
+Workspace::Workspace()
+    : CommandExecutor(), m_CurrentEditor(-1), m_Running(true), m_LogMode(LogMode::NoLog)
+{}
+
+void Workspace::Init(const std::string& workspaceData, Ref<Statistics> stats) {
+    m_Statistics = stats;
     m_CurrentEditor = -1;
     m_LogMode = LogMode::NoLog;
     m_Running = true;
@@ -21,7 +26,28 @@ Workspace::Workspace(const std::string& workspaceData)
         } catch (const std::exception&) {}
     }
     m_Logger = CreateScope<Logger>("data/.workspace.log");
-    RegisterCommandHandlingStrategies();
+    Workspace::RegisterCommandHandlingStrategies();
+}
+
+void Workspace::Dispatch(const Command& command) {
+    // handle
+    switch (GetExecutorFromType(command.GetType()))
+    {
+    case ExecutorType::Workspace:
+        Handle(command);
+        break;
+    case ExecutorType::Editor: {
+        const auto editor = GetCurrentEditor();
+        if (!editor) {
+            Outputer::ErrorLn(command) << "no current editor";
+            break;
+        }
+        editor->Handle(command);
+        break;
+    }
+    default:
+        throw std::runtime_error("Unknown command");
+    }
 }
 
 void Workspace::Handle(const Command& command)
@@ -37,30 +63,26 @@ void Workspace::Handle(const Command& command)
     }
 }
 
-void Workspace::CreateEditorByFilePath(const std::string& fp) {
-    const Ref<Editor> editor = CreateRef<Editor>(fp);
-    m_Editors.push_back(editor);
-}
-
 void Workspace::RegisterCommandHandlingStrategies() {
-    m_Dispatcher.Register(Command::Type::Load, &Workspace::HandleLoad);
-    m_Dispatcher.Register(Command::Type::Save, &Workspace::HandleSave);
-    m_Dispatcher.Register(Command::Type::Init, &Workspace::HandleInit);
-    m_Dispatcher.Register(Command::Type::Close, &Workspace::HandleClose);
-    m_Dispatcher.Register(Command::Type::Edit, &Workspace::HandleEdit);
-    m_Dispatcher.Register(Command::Type::EditorList, &Workspace::HandleEditorList);
-    m_Dispatcher.Register(Command::Type::DirTree, &Workspace::HandleDirTree);
-    m_Dispatcher.Register(Command::Type::LogOn, &Workspace::HandleLogOn);
-    m_Dispatcher.Register(Command::Type::LogOff, &Workspace::HandleLogOff);
-    m_Dispatcher.Register(Command::Type::LogShow, &Workspace::HandleLogShow);
-    m_Dispatcher.Register(Command::Type::Exit, &Workspace::HandleExit);
+    m_Dispatcher.Register(Command::Type::Load,       BIND(Workspace::HandleLoad));
+    m_Dispatcher.Register(Command::Type::Save,       BIND(Workspace::HandleSave));
+    m_Dispatcher.Register(Command::Type::Init,       BIND(Workspace::HandleInit));
+    m_Dispatcher.Register(Command::Type::Close,      BIND(Workspace::HandleClose));
+    m_Dispatcher.Register(Command::Type::Edit,       BIND(Workspace::HandleEdit));
+    m_Dispatcher.Register(Command::Type::EditorList, BIND(Workspace::HandleEditorList));
+    m_Dispatcher.Register(Command::Type::DirTree,    BIND(Workspace::HandleDirTree));
+    m_Dispatcher.Register(Command::Type::LogOn,      BIND(Workspace::HandleLogOn));
+    m_Dispatcher.Register(Command::Type::LogOff,     BIND(Workspace::HandleLogOff));
+    m_Dispatcher.Register(Command::Type::SpellCheck, BIND(Workspace::HandleSpellCheck));
+    m_Dispatcher.Register(Command::Type::LogShow,    BIND(Workspace::HandleLogShow));
+    m_Dispatcher.Register(Command::Type::Exit,       BIND(Workspace::HandleExit));
 }
 
 bool Workspace::HandleLoad(const Command& command)
 {
     auto fp = command.GetArgs()[0];
     if (auto existing = GetEditorIndexByPath(fp); existing >= 0){
-        m_CurrentEditor = existing;
+        SwitchToEditor(existing);
         return false;
     }
     try {
@@ -69,8 +91,7 @@ bool Workspace::HandleLoad(const Command& command)
         Outputer::ErrorLn(command) << "Failed to create editor: " << e.what();
         return false;
     }
-
-    m_CurrentEditor = static_cast<int>(m_Editors.size()) - 1;
+    SwitchToEditor(static_cast<int>(m_Editors.size()) - 1);
     UpdateLogMode(GetCurrentEditor()->GetLogMode());
 
     return true;
@@ -107,29 +128,40 @@ bool Workspace::HandleSave(const Command& command){
 
 bool Workspace::HandleInit(const Command& command){
     auto& args = command.GetArgs();
-    const auto& fp = args[0];
+    const auto& editorType = args[0];
+    const auto& fp = args[1];
     if (GetEditorIndexByPath(fp) >= 0){
         Outputer::ErrorLn(command) << "File `" << args[0] << "` found in workspace";
         return false;
     }
     LogMode logMode = LogMode::None;
-    if (args.size() >= 2 && args[1] == "with-log") {
+    if (args.size() >= 3 && args[2] == "with-log") {
         logMode = LogMode::WithLog;
     }
     Ref<Editor> editor;
-    try {
-        editor = CreateRef<Editor>(fp, logMode);
-    } catch (const std::exception& e) {
-        Outputer::ErrorLn(command) << "Failed to create editor: " << e.what();
-        return false;
+    if (editorType == "text") {
+        try {
+            editor = CreateRef<TextEditor>(fp, logMode);
+        } catch (const std::exception& e) {
+            Outputer::ErrorLn(command) << "Failed to create editor: " << e.what();
+            return false;
+        }
+    } else if (editorType == "xml") {
+        try {
+            editor = CreateRef<XMLEditor>(fp, logMode);
+        } catch (const std::exception& e) {
+            Outputer::ErrorLn(command) << "Failed to create editor: " << e.what();
+            return false;
+        }
     }
-    m_CurrentEditor = static_cast<int>(m_Editors.size());
+    SwitchToEditor( static_cast<int>(m_Editors.size()) );
     m_Editors.push_back(editor);
     GetCurrentEditor()->UpdateTime();
     UpdateLogMode(GetCurrentEditor()->GetLogMode());
 
     return true;
 }
+
 bool Workspace::HandleClose(const Command& command){
     if (!command.GetArgs().empty()){
         // user specified file
@@ -138,7 +170,7 @@ bool Workspace::HandleClose(const Command& command){
         if (editorIndex >= 0){
             m_Editors[editorIndex]->AskSaving();
             m_Editors.erase(m_Editors.begin() + editorIndex);
-            m_CurrentEditor = GetLastEditorIndex();
+            SwitchToEditor(GetLastEditorIndex());
         } else{
             Outputer::ErrorLn(command) << "File `" << fp << "` not found in workspace";
             return false;
@@ -153,7 +185,7 @@ bool Workspace::HandleClose(const Command& command){
     m_Editors[m_CurrentEditor]->AskSaving();
     Outputer::InfoLn() << "File closed: " << m_Editors[m_CurrentEditor]->GetFilePath();
     m_Editors.erase(m_Editors.begin() + m_CurrentEditor);
-    m_CurrentEditor = GetLastEditorIndex();
+    SwitchToEditor( GetLastEditorIndex() );
     if (GetCurrentEditor()) {
         UpdateLogMode(GetCurrentEditor()->GetLogMode());
     }
@@ -161,19 +193,19 @@ bool Workspace::HandleClose(const Command& command){
     return true;
 
 }
-
 bool Workspace::HandleEdit(const Command& command){
     auto to = GetEditorIndexByPath(command.GetArgs()[0]);
     if (to < 0){
         Outputer::ErrorLn(command) << "No such editor for file - " << command.GetArgs()[0];
         return false;
     }
-    m_CurrentEditor = to;
+    SwitchToEditor(to);
     GetCurrentEditor()->UpdateTime();
     UpdateLogMode(GetCurrentEditor()->GetLogMode());
 
     return true;
 }
+
 bool Workspace::HandleEditorList(const Command& command) {
     for (int i = 0; i < m_Editors.size(); i++){
         if (i == m_CurrentEditor){
@@ -185,6 +217,7 @@ bool Workspace::HandleEditorList(const Command& command) {
         if (m_Editors[i]->IsModified()){
             Outputer::Out() << '*';
         }
+        Outputer::Out() << "  (" << m_Statistics->GetLabel(i) << ')';
         Outputer::Out() << '\n';
     }
 
@@ -219,7 +252,6 @@ bool Workspace::HandleLogOn(const Command& command) {
 
     return true;
 }
-
 bool Workspace::HandleLogOff(const Command& command) {
     Ref<Editor> targetEditor;
     LogMode logMode = LogMode::NoLog;
@@ -255,6 +287,7 @@ bool Workspace::HandleLogShow(const Command& command) {
 
     return true;
 }
+
 bool Workspace::HandleExit(const Command& command) {
     for (const auto& editor : m_Editors) {
         if (editor->IsModified()) {
@@ -265,6 +298,29 @@ bool Workspace::HandleExit(const Command& command) {
     m_Running = false;
 
     return true;
+}
+
+bool Workspace::HandleSpellCheck(const Command& command) {
+    const auto editor = GetCurrentEditor();
+    if (!editor) {
+        Outputer::ErrorLn(command) << "no current editor";
+        return false;
+    }
+    auto text = editor->GetTextToCheck();
+    auto suggestions = SpellChecker::GetInstance().CheckText(text);
+    if (suggestions.empty()) {
+        Outputer::InfoLn() << "No spelling suggestions";
+        return true;
+    }
+    for (const auto& suggestion : suggestions) {
+        Outputer::Out() << suggestion.wrong << " --> " << suggestion.correct << std::endl;
+    }
+    return true;
+}
+
+void Workspace::CreateEditorByFilePath(const std::string& fp) {
+    const Ref<TextEditor> editor = CreateRef<TextEditor>(fp);
+    m_Editors.push_back(editor);
 }
 
 /**
@@ -284,7 +340,7 @@ int Workspace::GetLastEditorIndex() const{
 }
 
 void Workspace::ExportState() const {
-    nlohmann::json statusJson = SerializeJson();
+    const nlohmann::json statusJson = SerializeJson();
     const auto jsonString = statusJson.dump(4);
     if (!std::filesystem::exists("data")) {
         std::filesystem::create_directory("data");
@@ -314,14 +370,14 @@ nlohmann::json Workspace::SerializeJson() const {
 
 void Workspace::DeserializeJson(const nlohmann::json& j) {
     m_Editors.clear();
-    m_CurrentEditor = -1;
+    SwitchToEditor(-1);
     if (j.contains("log_mode")) {
         m_LogMode = j["log_mode"].get<LogMode>();
     } else {
         m_LogMode = LogMode::None;
     }
     if (j.contains("current_editor")) {
-        m_CurrentEditor = j["current_editor"].get<int>();
+        SwitchToEditor(j["current_editor"].get<int>());
     }
     if (!j.contains("editors") || j["editors"].empty() || !j["editors"].is_array()) {
         return;
@@ -370,17 +426,3 @@ void Workspace::UpdateLogMode(const LogMode logMode) {
         this->m_LogMode = logMode;
     }
 }
-//
-// const std::unordered_map<Command::Type, Workspace::CommandStrategy> Workspace::s_HandlerMethods = {
-//     {Command::Type::Load,        &Workspace::HandleLoad},
-//     {Command::Type::Save,        &Workspace::HandleSave},
-//     {Command::Type::Init,        &Workspace::HandleInit},
-//     {Command::Type::Close,       &Workspace::HandleClose},
-//     {Command::Type::Edit,        &Workspace::HandleEdit},
-//     {Command::Type::EditorList,  &Workspace::HandleEditorList},
-//     {Command::Type::DirTree,     &Workspace::HandleDirTree},
-//     {Command::Type::LogOn,       &Workspace::HandleLogOn},
-//     {Command::Type::LogOff,      &Workspace::HandleLogOff},
-//     {Command::Type::LogShow,     &Workspace::HandleLogShow},
-//     {Command::Type::Exit,        &Workspace::HandleExit},
-// };

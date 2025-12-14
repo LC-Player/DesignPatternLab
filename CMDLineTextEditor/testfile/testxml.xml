@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<bookstore id="root">
+    <book id="book1" category="COOKING">
+        <title id="title1" lang="en">Everyday Italian</title>
+    </book>
+    <book id="bookshelf" category="CS">
+        <title id="book1" lang="zh">Zhong Wen Shu</title>
+        <title id="book2" lang="fr">French book</title>
+        <title id="book3" lang="jp">Nihon Computers</title>
+    </book>
+</bookstore>

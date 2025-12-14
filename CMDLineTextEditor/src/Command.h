@@ -11,13 +11,15 @@ class Command {
 public:
 	enum class Type {
 		None,
-		WorkspaceCommandBegin, Load, Save, Init, Close, Edit,
+		WorkspaceCommandBegin, Load, Save, Init, Close, Edit, SpellCheck,
 		EditorList, DirTree, Exit, LogOn, LogOff, LogShow, WorkspaceCommandEnd,
-		EditorCommandBegin, Append, Insert, Delete, Replace, Show, Undo, Redo, EditorCommandEnd,
+		EditorCommandBegin, Append, Insert, Delete, Replace, Show,
+		InsertBefore, AppendChild, EditId, EditText, DeleteElement, XMLTree,
+		Undo, Redo, EditorCommandEnd,
 	};
 
 	Command() = default;
-	Command(const std::string& cmdText) ;
+	Command(const std::string& cmdText);
 	~Command() = default;
 
 	bool Validate() const;

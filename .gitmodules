@@ -1,0 +1,3 @@
+[submodule "CMDLineTextEditor/vendors/hunspell"]
+	path = CMDLineTextEditor/vendors/hunspell
+	url = https://github.com/innodatalabs/hunspell

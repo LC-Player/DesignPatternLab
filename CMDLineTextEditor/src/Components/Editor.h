@@ -1,19 +1,15 @@
-// Editor.h
-
 #pragma once
-#include <chrono>
-#include <stack>
+#include <filesystem>
 #include <string>
-#include <vector>
-
-#include "Command.h"
 #include "Core.h"
+#include "CommandDispatcher.h"
 #include "Logging.h"
-#include "CommandExecuting.h"
+#include "Outputer.h"
 
-std::pair<int, int> ParseRange(const std::string& range);
-
-std::vector<std::string> ParseLineBreaks(const std::string& line, const std::string& seperator = "\\n");
+enum class EditorType {
+    TextEditor,
+    XMLEditor,
+};
 
 enum class LogMode{
     None,
@@ -23,19 +19,59 @@ enum class LogMode{
 
 struct EditorData {
     bool modified = false;
-    std::vector<std::string> lines;
     LogMode logMode = LogMode::None;
 };
 
 class Editor : public CommandExecutor {
 public:
-    Editor();
-    explicit Editor(const std::string& filePathText, LogMode logMode = LogMode::None);
-    void Handle(const Command& command) override;
+    Editor() = default;
+    ~Editor() override = default;
+    Editor(const std::string& filePathText, LogMode logMode = LogMode::None)
+        : m_FilePath(filePathText)
+    {
+        const std::filesystem::path fp(m_FilePath);
+        if (!std::filesystem::exists(fp.parent_path())) {
+            std::filesystem::create_directories(fp.parent_path());
+        }
+        if (!std::filesystem::is_directory(fp.parent_path())) {
+            throw std::runtime_error("The parent directory of `" + filePathText + "` is an existing file");
+        }
+        m_Data.modified = false;
+        if (logMode != LogMode::None) {
+            m_Data.logMode = logMode;
+        }
+        auto loggingPath = fp.parent_path().string() + "/." + fp.filename().string() + ".log";
+        m_Logger = CreateRef<Logger>(loggingPath);
+    }
+    void Handle(const Command& command) override {
+        bool success = false;
+        try {
+            success = m_Dispatcher.Dispatch(this, command);
+            if (success && m_Data.logMode == LogMode::WithLog) {
+                m_Logger->Log(command);
+            }
+        } catch (const std::exception& e) {
+            Outputer::ErrorLn(command) << "command not handled in editor: " << e.what();
+        }
 
-    void Save();
-    void UpdateTime();
-    void AskSaving();
+    }
+
+    virtual void Save() = 0;
+    virtual std::string GetTextToCheck() const = 0;
+    void UpdateTime() {
+        m_LastTime = std::chrono::system_clock::now();
+    }
+
+    void AskSaving() {
+        if (m_Data.modified) {
+            Outputer::InfoLn() << "File `" << m_FilePath << "` has been modified. Save before Closing?(y/n)";
+            std::string input;
+            std::getline(std::cin, input);
+            if (input.at(0) != 'n' && input.at(0) != 'N') {
+                Save();
+            }
+        }
+    }
 
     const std::string& GetFilePath() { return m_FilePath; }
     const std::chrono::time_point<std::chrono::system_clock>& GetLastTime() const { return m_LastTime; }
@@ -44,48 +80,14 @@ public:
     void SetLogMode(LogMode m) { m_Data.logMode = m; }
     bool IsModified() const { return m_Data.modified; }
     void SetModified(bool m) { m_Data.modified = m; }
-    const std::vector<std::string>& GetLines() const { return m_Data.lines; };
 
 protected:
-    void RegisterCommandHandlingStrategies() override;
-private:
-    bool HandleShow   (const Command& command);
-    bool HandleAppend (const Command& command);
-    bool HandleInsert (const Command& command);
-    bool HandleDelete (const Command& command);
-    bool HandleReplace(const Command& command);
-    bool HandleUndo   (const Command& command);
-    bool HandleRedo   (const Command& command);
-    friend class EditorModificationScope;
-    bool GetAndValidateLineColRange(const Command& command, int& lineIndex, int& col) const;
-    void Insert(int lineIndex, int col, const std::vector<std::string>::value_type& raw);
-    Scope<EditorData> CreateDataSnapshot();
-
-private:
+    void RegisterCommandHandlingStrategies() override = 0;
+    virtual bool HandleUndo (const Command& command) = 0;
+    virtual bool HandleRedo (const Command& command) = 0;
     CommandDispatcher<Editor> m_Dispatcher;
-    std::stack<Scope<EditorData>> m_UndoStack;
-    std::stack<Scope<EditorData>> m_RedoStack;
     std::string m_FilePath;
     EditorData m_Data;
     std::chrono::time_point<std::chrono::system_clock> m_LastTime;
     Ref<Logger> m_Logger;
-    // using CommandStrategy = bool (Editor::*)(const Command&);
-    // static const std::unordered_map<Command::Type, CommandStrategy> s_HandlerMethods;
 };
-
-class EditorModificationScope {
-public:
-    explicit EditorModificationScope(Editor* editor)
-        : m_Editor(editor), m_Snapshot(editor->CreateDataSnapshot()) {}
-    ~EditorModificationScope() {
-        m_Editor->m_RedoStack = {};
-        m_Editor->m_Data.modified = true;
-        m_Editor->UpdateTime();
-        m_Editor->m_UndoStack.push(std::move(m_Snapshot));
-    }
-private:
-    Editor* m_Editor;
-    Scope<EditorData> m_Snapshot;
-};
-
-#define MODIFICATION_SCOPE auto _editorModificationScope##__LINE__ = EditorModificationScope(this);
